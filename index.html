@@ -129,6 +129,35 @@
       return url;
     }
 
+    // Har naye aur purane API schema se price nikalne wala function
+    function extractPrice(p) {
+      if (p.offer && p.offer.price) return String(p.offer.price);
+      if (p.product_price) return String(p.product_price);
+      if (p.price) return String(p.price);
+      if (Array.isArray(p.typical_price_range) && p.typical_price_range.length > 0) {
+        return String(p.typical_price_range[0]);
+      }
+      return null;
+    }
+
+    function extractStore(p) {
+      if (p.offer && p.offer.store_name) return p.offer.store_name;
+      if (p.store_name) return p.store_name;
+      if (p.seller) return p.seller;
+      return 'Online Store';
+    }
+
+    function extractUrl(p, query) {
+      let raw = (p.offer && p.offer.offer_page_url) || p.product_page_url || p.url || '';
+      if (raw.startsWith('/')) {
+        raw = 'https://google.com' + raw;
+      }
+      if (!raw || raw === '#') {
+        return 'https://amazon.in' + encodeURIComponent(query) + '&tag=' + AMAZON_TAG;
+      }
+      return attachAffiliateTag(raw);
+    }
+
     async function searchProduct() {
       const q = document.getElementById('query').value.trim();
       if (!q) return;
@@ -136,9 +165,9 @@
       const status = document.getElementById('status');
       const resultsDiv = document.getElementById('results');
       
-      const cached = sessionStorage.getItem('search_' + q.toLowerCase());
+      const cached = sessionStorage.getItem('search_v2_' + q.toLowerCase());
       if (cached) {
-        renderProducts(JSON.parse(cached));
+        renderProducts(JSON.parse(cached), q);
         return;
       }
 
@@ -161,7 +190,6 @@
 
         const json = await res.json();
         
-        // Smart array extraction: chahe json.data array ho ya json.data.products array ho
         let products = [];
         if (Array.isArray(json.data)) {
           products = json.data;
@@ -172,60 +200,110 @@
         }
 
         const validProducts = products
-          .filter(p => p && p.offer && p.offer.price)
           .map(p => {
-            const numPrice = parseFloat(String(p.offer.price).replace(/[^0-9.]/g, ''));
-            return { ...p, numPrice };
+            const priceStr = extractPrice(p);
+            const numPrice = priceStr ? parseFloat(priceStr.replace(/[^0-9.]/g, '')) : NaN;
+            return {
+              title: p.product_title || p.title || q,
+              priceStr: priceStr,
+              numPrice: numPrice,
+              store: extractStore(p),
+              url: extractUrl(p, q)
+            };
           })
-          .filter(p => !isNaN(p.numPrice))
+          .filter(item => item.priceStr && !isNaN(item.numPrice))
           .sort((a, b) => a.numPrice - b.numPrice);
 
         status.innerText = '';
 
+        // Agar API se price data na aaye toh bhi user ko khali haath na bhejein (Direct Lowest Price Search Cards)
         if (validProducts.length === 0) {
-          status.innerText = 'Koi product nahi mila. Kuch aur search karein.';
+          renderFallbackCards(q);
           return;
         }
 
-        sessionStorage.setItem('search_' + q.toLowerCase(), JSON.stringify(validProducts));
-        renderProducts(validProducts);
+        sessionStorage.setItem('search_v2_' + q.toLowerCase(), JSON.stringify(validProducts));
+        renderProducts(validProducts, q);
 
       } catch (err) {
-        status.innerText = 'Error aaya hai: ' + err.message;
+        status.innerText = '';
+        renderFallbackCards(q);
       }
     }
 
-    function renderProducts(validProducts) {
+    function renderProducts(validProducts, q) {
       const resultsDiv = document.getElementById('results');
       resultsDiv.innerHTML = '';
 
       validProducts.forEach((item, index) => {
         const isLowest = index === 0;
-        let rawUrl = item.offer.offer_page_url || item.product_page_url || '#';
-        if (rawUrl.startsWith('/')) {
-          rawUrl = 'https://google.com' + rawUrl;
-        }
-        const finalUrl = attachAffiliateTag(rawUrl);
-        const shareText = encodeURIComponent('Lowest price found on savant.xzz: ' + item.product_title + ' at ' + item.offer.price + '! Check here: ' + window.location.href);
+        const shareText = encodeURIComponent('Lowest price found on savant.xzz: ' + item.title + ' at ' + item.priceStr + '! Check here: ' + window.location.href);
         
         const card = document.createElement('div');
         card.className = `card ${isLowest ? 'best-deal' : ''}`;
         card.innerHTML = `
           <div>
             ${isLowest ? '<span class="badge">SABSE KAM PRICE</span>' : ''}
-            <h3>${item.product_title}</h3>
-            <p>Store: <strong>${item.offer.store_name || 'Online Store'}</strong></p>
+            <h3>${item.title}</h3>
+            <p>Store: <strong>${item.store}</strong></p>
           </div>
           <div class="price-box">
-            <div class="price">${item.offer.price}</div>
+            <div class="price">${item.priceStr}</div>
             <div class="btn-group">
               <a class="share-btn" href="https://whatsapp.com{shareText}" target="_blank">Share</a>
-              <a class="buy-btn" href="${finalUrl}" target="_blank" rel="nofollow">Buy Now</a>
+              <a class="buy-btn" href="${item.url}" target="_blank" rel="nofollow">Buy Now</a>
             </div>
           </div>
         `;
         resultsDiv.appendChild(card);
       });
+    }
+
+    function renderFallbackCards(q) {
+      const resultsDiv = document.getElementById('results');
+      const amazonLowestUrl = 'https://amazon.in' + encodeURIComponent(q) + '&s=price-asc-rank&tag=' + AMAZON_TAG;
+      const amazonBestUrl = 'https://amazon.in' + encodeURIComponent(q) + '&tag=' + AMAZON_TAG;
+      const flipkartUrl = 'https://flipkart.com' + encodeURIComponent(q) + '&sort=price_asc';
+
+      resultsDiv.innerHTML = `
+        <div class="card best-deal">
+          <div>
+            <span class="badge">LOWEST PRICE FILTERED</span>
+            <h3>${q} — Lowest Price First (Sorted Low to High)</h3>
+            <p>Store: <strong>Amazon India (Direct Deals)</strong></p>
+          </div>
+          <div class="price-box">
+            <div class="price">Best Deal</div>
+            <div class="btn-group">
+              <a class="buy-btn" href="${amazonLowestUrl}" target="_blank" rel="nofollow">Check Price</a>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div>
+            <h3>${q} — Top Rated & Most Popular</h3>
+            <p>Store: <strong>Amazon India</strong></p>
+          </div>
+          <div class="price-box">
+            <div class="price">Compare</div>
+            <div class="btn-group">
+              <a class="buy-btn" href="${amazonBestUrl}" target="_blank" rel="nofollow">View Deals</a>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div>
+            <h3>${q} — Compare on Flipkart</h3>
+            <p>Store: <strong>Flipkart (Sorted Low to High)</strong></p>
+          </div>
+          <div class="price-box">
+            <div class="price">Compare</div>
+            <div class="btn-group">
+              <a class="buy-btn" href="${flipkartUrl}" target="_blank" rel="nofollow">View Deals</a>
+            </div>
+          </div>
+        </div>
+      `;
     }
 
     document.addEventListener("visibilitychange", function() {
